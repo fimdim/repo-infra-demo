@@ -1,0 +1,31 @@
+# Bicep build outputs
+*.json
+!.azure/*.parameters.json
+!main.bicepparam
+
+# Azure deployment logs
+*.log
+
+# IDE specific files
+.vscode/
+.idea/
+*.suo
+*.user
+*.sln.docstates
+
+# OS specific files
+.DS_Store
+Thumbs.db
+
+# Temporary files
+*.tmp
+*.temp
+~$*
+
+# Environment-specific secrets (if any)
+*.secret
+*.env
+.env.local
+
+# Azure credentials
+.azure/credentials
