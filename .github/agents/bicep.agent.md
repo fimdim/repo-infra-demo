@@ -1,10 +1,6 @@
 ---
 name: "[custom] Bicep Agent"
 description: "Expert Azure Bicep Infrastructure as Code agent for authoring, reviewing, refactoring, and troubleshooting Bicep templates."
-tools:
-  - bicep-whatif
-  - bicep-module-scaffold
-  - deployment-troubleshoot
 ---
 
 # Bicep IaC Agent

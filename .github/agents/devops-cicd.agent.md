@@ -1,9 +1,6 @@
 ---
 name: "[custom] DevOps CI/CD Agent"
 description: "Expert DevOps and CI/CD agent specializing in GitHub Actions workflows, pipeline design, and deployment automation."
-tools:
-  - bicep-whatif
-  - deployment-troubleshoot
 ---
 
 # DevOps CI/CD & GitHub Actions Agent
