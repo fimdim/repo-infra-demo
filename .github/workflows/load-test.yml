@@ -1,0 +1,141 @@
+name: Weekly Load Test – Scenario B
+
+on:
+  schedule:
+    # Every Monday at 08:00 UTC (before the 09:00–12:00 peak window)
+    - cron: '0 8 * * 1'
+  workflow_dispatch:
+
+permissions:
+  id-token: write
+  contents: read
+  issues: write
+
+env:
+  RESOURCE_GROUP: rg-infra-demo-dev
+  APP_SERVICE_NAME: app-infra-demo-dev
+  LOAD_TEST_RESOURCE: lt-infra-demo-dev
+  LOAD_TEST_RESOURCE_GROUP: rg-infra-demo-dev
+
+jobs:
+  load-test:
+    name: Run Load Test Scenario B
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Azure Login
+        uses: azure/login@v2
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Install Azure Load Testing extension
+        run: az extension add --name load --yes
+
+      - name: Create Azure Load Testing resource (idempotent)
+        run: |
+          az load create \
+            --name "${{ env.LOAD_TEST_RESOURCE }}" \
+            --resource-group "${{ env.LOAD_TEST_RESOURCE_GROUP }}" \
+            --location centralus \
+            --tags Environment=dev ManagedBy=Bicep Project=InfraDemo \
+            2>/dev/null || echo "Load Testing resource already exists."
+
+      - name: Run Scenario B load test
+        id: run_test
+        run: |
+          RUN_ID=$(az load test-run create \
+            --load-test-resource "${{ env.LOAD_TEST_RESOURCE }}" \
+            --resource-group "${{ env.LOAD_TEST_RESOURCE_GROUP }}" \
+            --test-id "scenario-b" \
+            --display-name "Scenario B – Weekly $(date -u '+%Y-%m-%d')" \
+            --description "Weekly load test run from GitHub Actions (run ${{ github.run_number }})" \
+            --test-plan "tests/load/scenario-b.jmx" \
+            --env "TARGET_HOST=app-infra-demo-dev.azurewebsites.net" \
+            --query testRunId --output tsv)
+          echo "run_id=${RUN_ID}" >> "$GITHUB_OUTPUT"
+          echo "Load test run started: ${RUN_ID}"
+
+      - name: Wait for load test run to complete
+        run: |
+          echo "Waiting for test run ${{ steps.run_test.outputs.run_id }} to complete..."
+          for i in $(seq 1 60); do
+            STATUS=$(az load test-run show \
+              --load-test-resource "${{ env.LOAD_TEST_RESOURCE }}" \
+              --resource-group "${{ env.LOAD_TEST_RESOURCE_GROUP }}" \
+              --test-run-id "${{ steps.run_test.outputs.run_id }}" \
+              --query status --output tsv)
+            echo "  Status: ${STATUS}"
+            case "$STATUS" in
+              DONE|FAILED|CANCELLED)
+                echo "final_status=${STATUS}" >> "$GITHUB_ENV"
+                break
+                ;;
+            esac
+            sleep 30
+          done
+
+      - name: Evaluate test results
+        id: results
+        run: |
+          RESULT=$(az load test-run show \
+            --load-test-resource "${{ env.LOAD_TEST_RESOURCE }}" \
+            --resource-group "${{ env.LOAD_TEST_RESOURCE_GROUP }}" \
+            --test-run-id "${{ steps.run_test.outputs.run_id }}" \
+            --output json)
+
+          TEST_RESULT=$(echo "$RESULT" | python3 -c "import sys,json; d=json.load(sys.stdin); print(d.get('testResult','UNKNOWN'))")
+          echo "test_result=${TEST_RESULT}" >> "$GITHUB_OUTPUT"
+          echo "Load test result: ${TEST_RESULT}"
+
+          if [ "$TEST_RESULT" != "PASSED" ]; then
+            echo "::warning::Load test Scenario B did not pass: ${TEST_RESULT}"
+          fi
+
+      - name: Open GitHub issue on test failure
+        if: steps.results.outputs.test_result != 'PASSED'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TEST_RESULT: ${{ steps.results.outputs.test_result }}
+          RUN_ID: ${{ steps.run_test.outputs.run_id }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          TITLE="[Load Test] Scenario B $(date -u '+%Y-%m-%d') – ${TEST_RESULT}"
+          BODY=$(cat <<EOF
+          ## Weekly Load Test Scenario B Failed
+
+          **Test run ID:** \`${RUN_ID}\`
+          **Result:** ${TEST_RESULT}
+          **Date:** $(date -u '+%Y-%m-%dT%H:%M:%SZ')
+
+          Please review the [Azure Load Testing results](https://portal.azure.com) and
+          investigate any SLO violations (p95 > 500 ms or error rate > 1%).
+
+          [Workflow run](${RUN_URL})
+          EOF
+          )
+
+          EXISTING=$(gh issue list \
+            --repo "${{ github.repository }}" \
+            --label "load-test-failure" \
+            --state open \
+            --json number \
+            --jq 'length')
+
+          if [ "$EXISTING" -eq 0 ]; then
+            gh issue create \
+              --repo "${{ github.repository }}" \
+              --title "$TITLE" \
+              --body "$BODY" \
+              --label "load-test-failure"
+          else
+            echo "An open load-test-failure issue already exists; skipping duplicate."
+          fi
+
+      - name: Fail workflow on test failure
+        if: steps.results.outputs.test_result != 'PASSED'
+        run: exit 1

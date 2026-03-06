@@ -1,0 +1,31 @@
+# Azure Load Testing – Scenario B
+# Quick-reference test plan used by the weekly load-test workflow.
+#
+# Scenario B mirrors the expected peak traffic profile (09:00–12:00 UTC):
+#   - Ramp up to 50 virtual users over 2 minutes
+#   - Hold steady load for 5 minutes
+#   - Ramp down over 1 minute
+#
+# Failure criteria (auto-fail the run if any criterion is exceeded):
+#   - p95 response time > 500 ms
+#   - Error rate > 1%
+
+version: v0.1
+testName: scenario-b-weekly
+displayName: "Scenario B – Weekly Peak Load"
+description: >
+  Weekly load test simulating peak-hour traffic for App Service
+  app-infra-demo-dev. Validates that the service meets SLO thresholds
+  defined in the SRE report (p95 < 500 ms, error rate < 1%).
+
+testPlan: scenario-b.jmx
+
+engineInstances: 1
+
+failureCriteria:
+  - p95(response_time_ms) > 500
+  - percentage(error) > 1
+
+env:
+  - name: TARGET_HOST
+    value: app-infra-demo-dev.azurewebsites.net

@@ -1,0 +1,124 @@
+name: Latency Watch (Peak Hours)
+
+on:
+  schedule:
+    # Run every 15 minutes during peak window 09:00–12:00 UTC, Monday–Friday
+    - cron: '0,15,30,45 9,10,11 * * 1-5'
+  workflow_dispatch:
+
+permissions:
+  id-token: write
+  contents: read
+  issues: write
+
+env:
+  RESOURCE_GROUP: rg-infra-demo-dev
+  APP_SERVICE_NAME: app-infra-demo-dev
+  LATENCY_THRESHOLD_MS: 500
+  TIMESPAN: PT15M
+
+jobs:
+  latency-watch:
+    name: Check App Service Latency
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Azure Login
+        uses: azure/login@v2
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Query p95 response time from Azure Monitor
+        id: latency
+        run: |
+          RESOURCE_ID=$(az webapp show \
+            --name "${{ env.APP_SERVICE_NAME }}" \
+            --resource-group "${{ env.RESOURCE_GROUP }}" \
+            --query id --output tsv)
+
+          # Query the Http Response Time (AverageResponseTime) metric
+          # Azure Monitor metric: HttpResponseTime (percentile not directly available via CLI;
+          # we use AverageResponseTime as a proxy and alert when it approaches the p95 threshold)
+          RESPONSE=$(az monitor metrics list \
+            --resource "$RESOURCE_ID" \
+            --metric "HttpResponseTime" \
+            --interval PT1M \
+            --aggregation Average \
+            --timespan "${{ env.TIMESPAN }}" \
+            --output json)
+
+          # Extract the maximum of the per-minute average values (in seconds, convert to ms)
+          MAX_MS=$(echo "$RESPONSE" | \
+            python3 -c "
+          import sys, json
+          data = json.load(sys.stdin)
+          values = []
+          for ts in data.get('value', []):
+              for pt in ts.get('timeseries', []):
+                  for dp in pt.get('data', []):
+                      v = dp.get('average')
+                      if v is not None:
+                          values.append(v)
+          if values:
+              print(int(max(values) * 1000))
+          else:
+              print(0)
+          ")
+
+          echo "max_latency_ms=${MAX_MS}" >> "$GITHUB_OUTPUT"
+          echo "Observed max average response time over last 15 min: ${MAX_MS} ms"
+
+      - name: Evaluate latency threshold
+        id: evaluate
+        run: |
+          MAX_MS="${{ steps.latency.outputs.max_latency_ms }}"
+          THRESHOLD="${{ env.LATENCY_THRESHOLD_MS }}"
+          if [ "$MAX_MS" -gt "$THRESHOLD" ]; then
+            echo "threshold_breached=true" >> "$GITHUB_OUTPUT"
+            echo "::warning::Latency threshold breached: ${MAX_MS} ms > ${THRESHOLD} ms"
+          else
+            echo "threshold_breached=false" >> "$GITHUB_OUTPUT"
+            echo "Latency is within acceptable range: ${MAX_MS} ms"
+          fi
+
+      - name: Open GitHub issue on threshold breach
+        if: steps.evaluate.outputs.threshold_breached == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          MAX_MS: ${{ steps.latency.outputs.max_latency_ms }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          TITLE="[Latency Alert] App Service response time ${MAX_MS} ms exceeds threshold"
+          BODY=$(cat <<EOF
+          ## Latency Threshold Breached During Peak Hours
+
+          **Resource:** \`${{ env.APP_SERVICE_NAME }}\` (rg: \`${{ env.RESOURCE_GROUP }}\`)
+          **Detected at:** $(date -u '+%Y-%m-%dT%H:%M:%SZ')
+          **Observed max avg latency (last 15 min):** ${MAX_MS} ms
+          **Threshold:** ${{ env.LATENCY_THRESHOLD_MS }} ms
+
+          Please investigate App Service performance during peak window (09:00–12:00 UTC).
+
+          [Workflow run](${RUN_URL})
+          EOF
+          )
+
+          # Check for an existing open latency alert issue to avoid duplicates
+          EXISTING=$(gh issue list \
+            --repo "${{ github.repository }}" \
+            --label "latency-alert" \
+            --state open \
+            --json number \
+            --jq 'length')
+
+          if [ "$EXISTING" -eq 0 ]; then
+            gh issue create \
+              --repo "${{ github.repository }}" \
+              --title "$TITLE" \
+              --body "$BODY" \
+              --label "latency-alert"
+          else
+            echo "An open latency-alert issue already exists; skipping duplicate creation."
+          fi
