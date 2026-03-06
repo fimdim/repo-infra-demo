@@ -1,0 +1,67 @@
+name: Daily Azure SRE Report
+
+on:
+  schedule:
+    - cron: '0 13 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+env:
+  AZURE_RESOURCE_PATH: resourceGroups/rg-infra-demo-dev/providers/Microsoft.Web/sites/app-infra-demo-dev
+
+jobs:
+  create-sre-report-issue:
+    name: Open Daily SRE Report Issue
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Create SRE report issue
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const now = new Date().toISOString();
+            const title = `Azure SRE Activity Report ${now}`;
+            const resourcePath = process.env.AZURE_RESOURCE_PATH;
+            const body = [
+              `**Resource:** \`${resourcePath}\``,
+              `**Date (UTC):** ${now}`,
+              '',
+              '## Summary',
+              '',
+              '- **Status:** _(to be filled by on-call SRE)_',
+              '- **Deployments:** _(to be filled)_',
+              '- **Errors:** _(to be filled)_',
+              '- **Latency:** _(to be filled)_',
+              '- **Capacity:** _(to be filled)_',
+              '- **Actions:** _(to be filled)_',
+              '',
+              '## Details',
+              '',
+              '### 1) Availability & Errors',
+              '',
+              '### 2) Performance',
+              '',
+              '### 3) Deployments',
+              '',
+              '### 4) Scaling & Capacity',
+              '',
+              '### 5) Reliability Work',
+              '',
+              '### 6) Alerts & Monitoring',
+              '',
+              '## Next Steps / Recommendations',
+              '',
+              `---`,
+              `**Report ID:** sre-report-${now}`,
+            ].join('\n');
+
+            await github.rest.issues.create({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              title,
+              body,
+              labels: ['sre-report'],
+            });
