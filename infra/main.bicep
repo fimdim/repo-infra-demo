@@ -64,6 +64,52 @@ param appServicePlanSku string = 'F1'
 @maxValue(730)
 param logAnalyticsRetentionDays int = 30
 
+@description('Minimum number of App Service instances for autoscale')
+@minValue(1)
+@maxValue(10)
+param autoscaleMinCount int = 1
+
+@description('Maximum number of App Service instances for autoscale')
+@minValue(1)
+@maxValue(10)
+param autoscaleMaxCount int = 3
+
+@description('Default number of App Service instances for autoscale')
+@minValue(1)
+@maxValue(10)
+param autoscaleDefaultCount int = 1
+
+@description('CPU percentage threshold to trigger scale-out')
+@minValue(50)
+@maxValue(95)
+param cpuScaleOutThreshold int = 70
+
+@description('CPU percentage threshold to trigger scale-in')
+@minValue(5)
+@maxValue(50)
+param cpuScaleInThreshold int = 25
+
+@description('CPU percentage threshold for the high-CPU metric alert')
+@minValue(50)
+@maxValue(100)
+param cpuAlertThreshold int = 80
+
+@description('Memory percentage threshold for the high-memory metric alert')
+@minValue(50)
+@maxValue(100)
+param memoryAlertThreshold int = 85
+
+@description('Count of HTTP 5xx errors threshold for the error-rate metric alert')
+@minValue(0)
+@maxValue(100)
+param http5xxAlertThreshold int = 1
+
+@description('Email address to receive metric alert notifications')
+param alertEmailAddress string = ''
+
+@description('Name of the alert action group')
+param actionGroupName string = 'ag-infra-demo-${environment}'
+
 @description('Tags to apply to all resources')
 param tags object = {
   Environment: environment
@@ -86,6 +132,16 @@ module coreInfra 'modules/core-infrastructure.bicep' = {
     appServicePlanSku: appServicePlanSku
     logAnalyticsRetentionDays: logAnalyticsRetentionDays
     tags: tags
+    autoscaleMinCount: autoscaleMinCount
+    autoscaleMaxCount: autoscaleMaxCount
+    autoscaleDefaultCount: autoscaleDefaultCount
+    cpuScaleOutThreshold: cpuScaleOutThreshold
+    cpuScaleInThreshold: cpuScaleInThreshold
+    cpuAlertThreshold: cpuAlertThreshold
+    memoryAlertThreshold: memoryAlertThreshold
+    http5xxAlertThreshold: http5xxAlertThreshold
+    alertEmailAddress: alertEmailAddress
+    actionGroupName: actionGroupName
   }
 }
 
@@ -112,3 +168,9 @@ output appInsightsConnectionString string = coreInfra.outputs.appInsightsConnect
 
 @description('Log Analytics Workspace ID')
 output logAnalyticsWorkspaceId string = coreInfra.outputs.logAnalyticsWorkspaceId
+
+@description('The Autoscale Settings resource ID')
+output autoscaleSettingsId string = coreInfra.outputs.autoscaleSettingsId
+
+@description('The Alert Action Group resource ID')
+output actionGroupId string = coreInfra.outputs.actionGroupId
