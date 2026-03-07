@@ -32,6 +32,59 @@ param logAnalyticsRetentionDays int
 @description('Tags to apply to all resources')
 param tags object
 
+@description('Minimum number of App Service instances for autoscale')
+@minValue(1)
+@maxValue(10)
+param autoscaleMinCount int = 1
+
+@description('Maximum number of App Service instances for autoscale')
+@minValue(1)
+@maxValue(10)
+param autoscaleMaxCount int = 3
+
+@description('Default number of App Service instances for autoscale')
+@minValue(1)
+@maxValue(10)
+param autoscaleDefaultCount int = 1
+
+@description('CPU percentage threshold to trigger scale-out')
+@minValue(50)
+@maxValue(95)
+param cpuScaleOutThreshold int = 70
+
+@description('CPU percentage threshold to trigger scale-in')
+@minValue(5)
+@maxValue(50)
+param cpuScaleInThreshold int = 25
+
+@description('CPU percentage threshold for the high-CPU metric alert')
+@minValue(50)
+@maxValue(100)
+param cpuAlertThreshold int = 80
+
+@description('Memory percentage threshold for the high-memory metric alert')
+@minValue(50)
+@maxValue(100)
+param memoryAlertThreshold int = 85
+
+@description('Count of HTTP 5xx errors threshold for the error-rate metric alert')
+@minValue(0)
+@maxValue(100)
+param http5xxAlertThreshold int = 1
+
+@description('Email address to receive metric alert notifications')
+param alertEmailAddress string = ''
+
+@description('Name of the alert action group (e.g., ag-infra-demo-dev)')
+param actionGroupName string
+
+// ==========================================
+// Variables
+// ==========================================
+
+// Clamp autoscaleDefaultCount within [autoscaleMinCount, autoscaleMaxCount]
+var autoscaleDefaultClamped = max(autoscaleMinCount, min(autoscaleMaxCount, autoscaleDefaultCount))
+
 // ==========================================
 // Log Analytics Workspace
 // ==========================================
@@ -148,6 +201,240 @@ resource appService 'Microsoft.Web/sites@2024-11-01' = {
 }
 
 // ==========================================
+// Autoscale Settings
+// ==========================================
+
+resource autoscaleSettings 'Microsoft.Insights/autoscalesettings@2022-10-01' = {
+  name: '${appServicePlanName}-autoscale'
+  location: location
+  tags: tags
+  properties: {
+    enabled: !contains(['F1', 'B1', 'B2', 'B3'], appServicePlanSku)
+    targetResourceUri: appServicePlan.id
+    profiles: [
+      {
+        name: 'Default'
+        capacity: {
+          minimum: string(autoscaleMinCount)
+          maximum: string(autoscaleMaxCount)
+          default: string(autoscaleDefaultClamped)
+        }
+        rules: [
+          {
+            metricTrigger: {
+              metricName: 'CpuPercentage'
+              metricResourceUri: appServicePlan.id
+              timeGrain: 'PT1M'
+              statistic: 'Average'
+              timeWindow: 'PT5M'
+              timeAggregation: 'Average'
+              operator: 'GreaterThan'
+              threshold: cpuScaleOutThreshold
+            }
+            scaleAction: {
+              direction: 'Increase'
+              type: 'ChangeCount'
+              value: '1'
+              cooldown: 'PT5M'
+            }
+          }
+          {
+            metricTrigger: {
+              metricName: 'CpuPercentage'
+              metricResourceUri: appServicePlan.id
+              timeGrain: 'PT1M'
+              statistic: 'Average'
+              timeWindow: 'PT5M'
+              timeAggregation: 'Average'
+              operator: 'LessThan'
+              threshold: cpuScaleInThreshold
+            }
+            scaleAction: {
+              direction: 'Decrease'
+              type: 'ChangeCount'
+              value: '1'
+              cooldown: 'PT10M'
+            }
+          }
+        ]
+      }
+    ]
+    notifications: alertEmailAddress != '' ? [
+      {
+        operation: 'Scale'
+        email: {
+          sendToSubscriptionAdministrator: false
+          sendToSubscriptionCoAdministrators: false
+          customEmails: [
+            alertEmailAddress
+          ]
+        }
+      }
+    ] : []
+  }
+}
+
+// ==========================================
+// Alert Action Group
+// ==========================================
+
+resource actionGroup 'Microsoft.Insights/actionGroups@2023-01-01' = {
+  name: actionGroupName
+  location: 'global'
+  tags: tags
+  properties: {
+    enabled: true
+    groupShortName: 'InfraAlert'
+    emailReceivers: alertEmailAddress != '' ? [
+      {
+        name: 'OpsTeam'
+        emailAddress: alertEmailAddress
+        useCommonAlertSchema: true
+      }
+    ] : []
+  }
+}
+
+// ==========================================
+// Metric Alert Rules
+// ==========================================
+
+resource alertCpu 'Microsoft.Insights/metricAlerts@2018-03-01' = {
+  name: 'alert-cpu-${appServicePlanName}'
+  location: 'global'
+  tags: tags
+  properties: {
+    severity: 2
+    enabled: true
+    windowSize: 'PT5M'
+    evaluationFrequency: 'PT1M'
+    scopes: [
+      appServicePlan.id
+    ]
+    criteria: {
+      'odata.type': 'Microsoft.Azure.Monitor.SingleResourceMultipleMetricCriteria'
+      allOf: [
+        {
+          name: 'HighCPU'
+          metricName: 'CpuPercentage'
+          operator: 'GreaterThan'
+          threshold: cpuAlertThreshold
+          timeAggregation: 'Average'
+          criterionType: 'StaticThresholdCriterion'
+        }
+      ]
+    }
+    actions: [
+      {
+        actionGroupId: actionGroup.id
+      }
+    ]
+  }
+}
+
+resource alertMemory 'Microsoft.Insights/metricAlerts@2018-03-01' = {
+  name: 'alert-memory-${appServicePlanName}'
+  location: 'global'
+  tags: tags
+  properties: {
+    severity: 2
+    enabled: true
+    windowSize: 'PT5M'
+    evaluationFrequency: 'PT1M'
+    scopes: [
+      appServicePlan.id
+    ]
+    criteria: {
+      'odata.type': 'Microsoft.Azure.Monitor.SingleResourceMultipleMetricCriteria'
+      allOf: [
+        {
+          name: 'HighMemory'
+          metricName: 'MemoryPercentage'
+          operator: 'GreaterThan'
+          threshold: memoryAlertThreshold
+          timeAggregation: 'Average'
+          criterionType: 'StaticThresholdCriterion'
+        }
+      ]
+    }
+    actions: [
+      {
+        actionGroupId: actionGroup.id
+      }
+    ]
+  }
+}
+
+resource alertHttp5xx 'Microsoft.Insights/metricAlerts@2018-03-01' = {
+  name: 'alert-http5xx-${appServiceName}'
+  location: 'global'
+  tags: tags
+  properties: {
+    severity: 2
+    enabled: true
+    windowSize: 'PT5M'
+    evaluationFrequency: 'PT1M'
+    scopes: [
+      appService.id
+    ]
+    criteria: {
+      'odata.type': 'Microsoft.Azure.Monitor.SingleResourceMultipleMetricCriteria'
+      allOf: [
+        {
+          name: 'Http5xx'
+          metricName: 'Http5xx'
+          operator: 'GreaterThan'
+          threshold: http5xxAlertThreshold
+          timeAggregation: 'Total'
+          criterionType: 'StaticThresholdCriterion'
+        }
+      ]
+    }
+    actions: [
+      {
+        actionGroupId: actionGroup.id
+      }
+    ]
+  }
+}
+
+// ==========================================
+// Diagnostic Settings
+// ==========================================
+
+resource appServiceDiagnostics 'Microsoft.Insights/diagnosticSettings@2021-05-01-preview' = {
+  name: 'diag-${appServiceName}'
+  scope: appService
+  properties: {
+    workspaceId: logAnalyticsWorkspace.id
+    logs: [
+      {
+        category: 'AppServiceHTTPLogs'
+        enabled: true
+      }
+      {
+        category: 'AppServiceConsoleLogs'
+        enabled: true
+      }
+      {
+        category: 'AppServiceAppLogs'
+        enabled: true
+      }
+      {
+        category: 'AppServiceAuditLogs'
+        enabled: true
+      }
+    ]
+    metrics: [
+      {
+        category: 'AllMetrics'
+        enabled: true
+      }
+    ]
+  }
+}
+
+// ==========================================
 // Outputs
 // ==========================================
 
@@ -179,3 +466,9 @@ output logAnalyticsWorkspaceId string = logAnalyticsWorkspace.id
 
 @description('Log Analytics Workspace Customer ID')
 output logAnalyticsWorkspaceCustomerId string = logAnalyticsWorkspace.properties.customerId
+
+@description('The Autoscale Settings resource ID')
+output autoscaleSettingsId string = autoscaleSettings.id
+
+@description('The Alert Action Group resource ID')
+output actionGroupId string = actionGroup.id
