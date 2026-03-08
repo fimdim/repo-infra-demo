@@ -36,3 +36,15 @@ param tags = {
   CostCenter: 'Engineering'
   Owner: 'DevOps Team'
 }
+
+// ==========================================
+// Autoscale & Alerting
+// ==========================================
+
+param enableAutoscale = false
+param autoscaleMinCount = 1
+param autoscaleMaxCount = 3
+param autoscaleDefaultCount = 1
+param autoscaleCpuScaleOutThreshold = 70
+param autoscaleCpuScaleInThreshold = 30
+param alertsEmail = 'ops@example.com'  // TODO: replace with a real monitored address before deploying to any environment
