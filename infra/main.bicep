@@ -71,6 +71,37 @@ param tags object = {
   Project: 'InfraDemo'
 }
 
+@description('Enable CPU-based autoscale for the App Service Plan (requires Standard tier or higher)')
+param enableAutoscale bool = false
+
+@description('Minimum number of App Service Plan instances when autoscale is enabled')
+@minValue(1)
+@maxValue(10)
+param autoscaleMinCount int = 1
+
+@description('Maximum number of App Service Plan instances when autoscale is enabled')
+@minValue(1)
+@maxValue(10)
+param autoscaleMaxCount int = 3
+
+@description('Default number of App Service Plan instances when autoscale is enabled')
+@minValue(1)
+@maxValue(10)
+param autoscaleDefaultCount int = 1
+
+@description('CPU percentage threshold to trigger scale-out')
+@minValue(1)
+@maxValue(99)
+param autoscaleCpuScaleOutThreshold int = 70
+
+@description('CPU percentage threshold to trigger scale-in')
+@minValue(1)
+@maxValue(99)
+param autoscaleCpuScaleInThreshold int = 30
+
+@description('Email address to receive infrastructure alerts. Must be a real monitored address — replace the default before deploying to any environment.')
+param alertsEmail string = 'ops@example.com'
+
 // ==========================================
 // Module: Core Infrastructure
 // ==========================================
@@ -86,6 +117,14 @@ module coreInfra 'modules/core-infrastructure.bicep' = {
     appServicePlanSku: appServicePlanSku
     logAnalyticsRetentionDays: logAnalyticsRetentionDays
     tags: tags
+    enableAutoscale: enableAutoscale
+    autoscaleMinCount: autoscaleMinCount
+    autoscaleMaxCount: autoscaleMaxCount
+    autoscaleDefaultCount: autoscaleDefaultCount
+    autoscaleCpuScaleOutThreshold: autoscaleCpuScaleOutThreshold
+    autoscaleCpuScaleInThreshold: autoscaleCpuScaleInThreshold
+    alertsEmail: alertsEmail
+    environment: environment
   }
 }
 
@@ -112,3 +151,12 @@ output appInsightsConnectionString string = coreInfra.outputs.appInsightsConnect
 
 @description('Log Analytics Workspace ID')
 output logAnalyticsWorkspaceId string = coreInfra.outputs.logAnalyticsWorkspaceId
+
+@description('Autoscale settings resource ID')
+output autoscaleSettingsId string = coreInfra.outputs.autoscaleSettingsId
+
+@description('HTTP 5xx alert rule resource ID')
+output http5xxAlertId string = coreInfra.outputs.http5xxAlertId
+
+@description('Alert action group resource ID')
+output alertActionGroupId string = coreInfra.outputs.alertActionGroupId

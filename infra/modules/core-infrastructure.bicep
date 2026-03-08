@@ -32,6 +32,30 @@ param logAnalyticsRetentionDays int
 @description('Tags to apply to all resources')
 param tags object
 
+@description('Whether to enable CPU-based autoscale for the App Service Plan')
+param enableAutoscale bool
+
+@description('Minimum number of App Service Plan instances when autoscale is enabled')
+param autoscaleMinCount int
+
+@description('Maximum number of App Service Plan instances when autoscale is enabled')
+param autoscaleMaxCount int
+
+@description('Default number of App Service Plan instances when autoscale is enabled')
+param autoscaleDefaultCount int
+
+@description('CPU percentage threshold to trigger scale-out')
+param autoscaleCpuScaleOutThreshold int
+
+@description('CPU percentage threshold to trigger scale-in')
+param autoscaleCpuScaleInThreshold int
+
+@description('Email address to receive infrastructure alerts')
+param alertsEmail string
+
+@description('Environment name used for resource naming (e.g., dev, staging, prod)')
+param environment string
+
 // ==========================================
 // Log Analytics Workspace
 // ==========================================
@@ -148,6 +172,127 @@ resource appService 'Microsoft.Web/sites@2024-11-01' = {
 }
 
 // ==========================================
+// Alert Action Group
+// ==========================================
+
+resource alertActionGroup 'Microsoft.Insights/actionGroups@2023-01-01' = {
+  name: 'ag-infra-demo-${environment}'
+  location: 'global'
+  tags: tags
+  properties: {
+    groupShortName: 'infraOps'
+    enabled: true
+    emailReceivers: [
+      {
+        name: 'OpsEmailReceiver'
+        emailAddress: alertsEmail
+        useCommonAlertSchema: true
+      }
+    ]
+  }
+}
+
+// ==========================================
+// Autoscale Settings
+// ==========================================
+
+resource autoscaleSettings 'Microsoft.Insights/autoscaleSettings@2022-10-01' = if (enableAutoscale) {
+  name: 'autoscale-infra-demo-${environment}'
+  location: location
+  tags: tags
+  properties: {
+    targetResourceUri: appServicePlan.id
+    enabled: enableAutoscale
+    profiles: [
+      {
+        name: 'CPU-based autoscale'
+        capacity: {
+          minimum: string(autoscaleMinCount)
+          maximum: string(autoscaleMaxCount)
+          default: string(autoscaleDefaultCount)
+        }
+        rules: [
+          {
+            metricTrigger: {
+              metricName: 'CpuPercentage'
+              metricResourceUri: appServicePlan.id
+              timeGrain: 'PT1M'
+              statistic: 'Average'
+              timeWindow: 'PT5M'
+              timeAggregation: 'Average'
+              operator: 'GreaterThan'
+              threshold: autoscaleCpuScaleOutThreshold
+            }
+            scaleAction: {
+              direction: 'Increase'
+              type: 'ChangeCount'
+              value: '1'
+              cooldown: 'PT5M'
+            }
+          }
+          {
+            metricTrigger: {
+              metricName: 'CpuPercentage'
+              metricResourceUri: appServicePlan.id
+              timeGrain: 'PT1M'
+              statistic: 'Average'
+              timeWindow: 'PT5M'
+              timeAggregation: 'Average'
+              operator: 'LessThan'
+              threshold: autoscaleCpuScaleInThreshold
+            }
+            scaleAction: {
+              direction: 'Decrease'
+              type: 'ChangeCount'
+              value: '1'
+              cooldown: 'PT5M'
+            }
+          }
+        ]
+      }
+    ]
+    notifications: []
+  }
+}
+
+// ==========================================
+// HTTP 5xx Metric Alert
+// ==========================================
+
+resource http5xxAlert 'Microsoft.Insights/metricAlerts@2018-03-01' = {
+  name: 'alert-http5xx-infra-demo-${environment}'
+  location: 'global'
+  tags: tags
+  properties: {
+    description: 'Fires when HTTP 5xx total count exceeds 5 in a 5-minute window (approximates the SLO threshold of <0.5% error rate at normal load)'
+    severity: 2
+    enabled: true
+    scopes: [appService.id]
+    evaluationFrequency: 'PT1M'
+    windowSize: 'PT5M'
+    criteria: {
+      'odata.type': 'Microsoft.Azure.Monitor.SingleResourceMultipleMetricCriteria'
+      allOf: [
+        {
+          name: 'Http5xxRate'
+          metricName: 'Http5xx'
+          metricNamespace: 'Microsoft.Web/sites'
+          operator: 'GreaterThan'
+          threshold: 5
+          timeAggregation: 'Total'
+          criterionType: 'StaticThresholdCriterion'
+        }
+      ]
+    }
+    actions: [
+      {
+        actionGroupId: alertActionGroup.id
+      }
+    ]
+  }
+}
+
+// ==========================================
 // Outputs
 // ==========================================
 
@@ -179,3 +324,12 @@ output logAnalyticsWorkspaceId string = logAnalyticsWorkspace.id
 
 @description('Log Analytics Workspace Customer ID')
 output logAnalyticsWorkspaceCustomerId string = logAnalyticsWorkspace.properties.customerId
+
+@description('Autoscale settings resource ID (empty string when autoscale is disabled)')
+output autoscaleSettingsId string = enableAutoscale ? autoscaleSettings.id : ''
+
+@description('HTTP 5xx alert rule resource ID')
+output http5xxAlertId string = http5xxAlert.id
+
+@description('Alert action group resource ID')
+output alertActionGroupId string = alertActionGroup.id
